@@ -436,6 +436,7 @@
       "name": "[if(not(empty(parameters('cfeStorageAccountName'))), parameters('cfeStorageAccountName'), concat(parameters('uniqueString'), 'stcfe'))]",
       "properties": {
         "allowBlobPublicAccess": false,
+        "minimumTlsVersion": "TLS1_2",
         "supportsHttpsTrafficOnly": true
       },
       "sku": {
@@ -452,6 +453,7 @@
       "name": "[variables('diagnosticsStorageAccountName')]",
       "properties": {
         "allowBlobPublicAccess": false,
+        "minimumTlsVersion": "TLS1_2",
         "supportsHttpsTrafficOnly": true
       },
       "sku": {
