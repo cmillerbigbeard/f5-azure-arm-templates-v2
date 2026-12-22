@@ -207,6 +207,20 @@
       },
       "type": "string"
     },
+    "bigIpGrantSubnetJoin": {
+      "defaultValue": true,
+      "metadata": {
+        "description": "When the internal subnet is in a different resource group (or subscription) from this deployment, also give the identity that Cloud Failover Extension uses a role on that subnet. Cloud Failover Extension moves an address by updating a network interface, and Azure then checks the identity's 'Microsoft.Network/virtualNetworks/subnets/join/action' permission on the subnet itself. Without it failover stops with LinkedAuthorizationFailed. The person deploying needs permission to create role assignments on the subnet. Set to false if your network team assigns the role. Does nothing when the subnet is in the deployment's own resource group, or when you supply your own identity in bigIpUserAssignManagedIdentity."
+      },
+      "type": "bool"
+    },
+    "bigIpSubnetJoinRoleId": {
+      "defaultValue": "4d97b98b-1d4f-4787-a291-c67834d212e7",
+      "metadata": {
+        "description": "The GUID of the role assigned on the internal subnet when bigIpGrantSubnetJoin applies. The default is the built-in Network Contributor role. You can supply the GUID of a narrower custom role that holds at least Microsoft.Network/virtualNetworks/subnets/join/action."
+      },
+      "type": "string"
+    },
     "tagValues": {
       "defaultValue": {
         "application": "f5demoapp",
@@ -229,6 +243,12 @@
     "adminUsername": "[string('azureuser')]",
     "solutionType": "failover",
     "createManagedIdentity": "[empty(parameters('bigIpUserAssignManagedIdentity'))]",
+    "subnetIdParts": "[split(parameters('bigIpInternalSubnetId'), '/')]",
+    "networkSubscriptionId": "[variables('subnetIdParts')[2]]",
+    "networkResourceGroup": "[variables('subnetIdParts')[4]]",
+    "networkVnetName": "[variables('subnetIdParts')[8]]",
+    "networkSubnetName": "[variables('subnetIdParts')[10]]",
+    "grantSubnetJoin": "[and(parameters('bigIpGrantSubnetJoin'), variables('createManagedIdentity'), or(not(equals(toLower(variables('networkResourceGroup')), toLower(resourceGroup().name))), not(equals(toLower(variables('networkSubscriptionId')), toLower(subscription().subscriptionId)))))]",
     "createSecret": "[and(not(empty(parameters('bigIpPasswordSecretValue'))), empty(parameters('bigIpPasswordSecretId')))]",
     "customAssignableScopes": [],
     "customRolePermissions": [],
@@ -619,6 +639,68 @@
           "zone": {
             "value": "[if(parameters('useAvailabilityZones'), '2', '')]"
           }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2022-09-01",
+      "condition": "[variables('grantSubnetJoin')]",
+      "name": "subnetJoinAssignment",
+      "subscriptionId": "[variables('networkSubscriptionId')]",
+      "resourceGroup": "[variables('networkResourceGroup')]",
+      "dependsOn": [
+        "accessTemplate"
+      ],
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "principalId": {
+            "value": "[reference('accessTemplate').outputs.userAssignedIdentityPrincipalId.value]"
+          },
+          "vnetName": {
+            "value": "[variables('networkVnetName')]"
+          },
+          "subnetName": {
+            "value": "[variables('networkSubnetName')]"
+          },
+          "roleId": {
+            "value": "[parameters('bigIpSubnetJoinRoleId')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "principalId": {
+              "type": "string"
+            },
+            "vnetName": {
+              "type": "string"
+            },
+            "subnetName": {
+              "type": "string"
+            },
+            "roleId": {
+              "type": "string"
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "name": "[guid(resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('vnetName'), parameters('subnetName')), parameters('principalId'), parameters('roleId'))]",
+              "scope": "[resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('vnetName'), parameters('subnetName'))]",
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', parameters('roleId'))]",
+                "principalId": "[parameters('principalId')]",
+                "principalType": "ServicePrincipal"
+              }
+            }
+          ]
         }
       }
     }
