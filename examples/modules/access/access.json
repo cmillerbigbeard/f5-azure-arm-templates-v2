@@ -313,6 +313,11 @@
 			"condition": "[variables('createUserAssignedIdentity')]",
 			"type": "string",
 			"value": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities/', variables('userAssignedIdentityName'))]"
+		},
+		"userAssignedIdentityPrincipalId": {
+			"condition": "[variables('createUserAssignedIdentity')]",
+			"type": "string",
+			"value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('userAssignedIdentityName')), '2018-11-30').principalId]"
 		}
 	}
 }
