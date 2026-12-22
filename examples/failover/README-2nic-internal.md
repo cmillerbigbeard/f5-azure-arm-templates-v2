@@ -46,7 +46,7 @@ It is derived from the `failover` solution template (`azuredeploy-existing-netwo
 | Outbound access from the **management** subnet (and the internal subnet) | Because the units have no public IP, you must provide the route out. See section 4. **This is the requirement most likely to stop a deployment.** If you cannot, see section 13. |
 | BIG-IP BYOL registration keys | One per unit, two in total. See section 5. |
 | An SSH public key | Installed for SSH login to both VMs (log in as `admin`; see section 8.1). |
-| Permission to create resources, roles and role assignments | The template creates a custom role, a role assignment, a managed identity, a Key Vault, three storage accounts and the VMs. If you cannot create roles, see section 14. |
+| Permission to create resources, roles and role assignments | The template creates a custom role, a role assignment, a managed identity, a Key Vault, three storage accounts and the VMs. If you cannot create roles, see section 14. If your internal subnet is in a **different resource group** from the deployment, the account also needs permission to create a role assignment on that subnet (section 6.4, `bigIpGrantSubnetJoin`). |
 | A way to reach the units' private management addresses | A jump host, VPN or ExpressRoute. The template creates none. |
 | A **new resource group** for each deployment | See section 9: two deployments cannot share a resource group. |
 
@@ -163,6 +163,8 @@ Azure reserves the first four and the last address of every subnet, so do not us
 |---|---|---|
 | `cfeTag` | `bigip_high_availability_solution` | Value of the `f5_cloud_failover_label` tag. CFE finds the network interfaces and addresses it may move by this tag, so keep it consistent with any other resources you tag for failover. |
 | `cfeStorageAccountName` | empty | Name for the CFE state storage account. If empty, the template uses `<uniqueString>stcfe`. Storage account names must be **3 to 24 characters, lower-case letters and digits only (no capitals, no hyphens)** and globally unique. **The template does not check this**, and Azure rejects a bad name only at deployment (`AccountNameInvalid`). Example of a name that is rejected: `EUSF51PRD-failover-sa`; use `eusf51prdfailoversa`. |
+| `bigIpGrantSubnetJoin` | `true` | When the internal subnet is in a **different resource group or subscription** from the deployment, the template also gives the failover identity a role on that subnet. CFE moves an address by updating a network interface, and Azure then checks the identity's `Microsoft.Network/virtualNetworks/subnets/join/action` permission on the subnet itself, in the network's own resource group. Without it a forced failover fails with `LinkedAuthorizationFailed` (section 12). The person deploying needs permission to create role assignments on that subnet. Set `false` if your network team assigns the role. Nothing is created when the subnet is in the deployment's own resource group, or when you supply your own identity (section 14). |
+| `bigIpSubnetJoinRoleId` | `4d97b98b-1d4f-4787-a291-c67834d212e7` (built-in Network Contributor) | The GUID of the role assigned on the internal subnet by the switch above. Network Contributor is broader than needed; you can supply the GUID of a narrower custom role that holds at least `Microsoft.Network/virtualNetworks/subnets/join/action`. |
 
 ### 6.5 Placement, tags and telemetry
 
@@ -294,6 +296,7 @@ These came from real failures and apply to anyone who deploys this template more
 2. **A new `uniqueString` every time.** The Key Vault the template creates has purge protection, so deleting a resource group leaves the vault soft-deleted for 90 days and its name unusable (`ConflictError: A vault with the same name already exists in deleted state`). Never reuse a `uniqueString` after deleting a deployment, unless you recover the vault.
 3. **Revoke BYOL licences before you delete** (section 5).
 4. To delete a deployment, delete its resource group. Resources outside it (your VNet) are not affected.
+5. **A role assignment is left on your subnet.** When the VNet is in another resource group, the template's role assignment on the subnet (section 6.4) is outside the deployment's group, so deleting the group does not remove it. It stays on the subnet as an assignment to an identity that no longer exists. Find it with `az role assignment list --scope <subnet ID> -o table` and remove it with `az role assignment delete --ids <assignment ID>`.
 
 ## 10. What differs from F5's template
 
@@ -312,6 +315,7 @@ These came from real failures and apply to anyone who deploys this template more
 
 - Validation and deployment succeed from the branch URL, on several separate deployments.
 - No public IP is attached to any BIG-IP NIC. The only public IP in the test resource groups was the NAT gateway's. No bastion, load balancer or application VM was created.
+- **Virtual network in a different resource group from the deployment (tested 2026-12-22, BIG-IP 21.1.0.4):** with the network in one resource group, the deployment in another and no role on the subnet, a forced failover failed: Cloud Failover Extension logged `LinkedAuthorizationFailed` for `Microsoft.Network/virtualNetworks/subnets/join/action` and the address did not move, and it did not retry once a role was added later. After a Network Contributor role on the subnet took effect (it was assigned by hand in the first test, and about 26 minutes passed before Azure honoured it), a forced failover moved the address. With the template's own assignment (`bigIpGrantSubnetJoin`, created about a minute into the deployment, for the deployment's new identity) a second deployment formed the pair and a forced failover moved the address to the other unit's internal NIC; in that run Azure honoured the role about 15 minutes after it was created, so allow up to about 30 minutes. The template's assignment was a Network Contributor role on the internal subnet and nothing else. Not tested: a custom role in `bigIpSubnetJoinRoleId`, a virtual network in another subscription, and the manual route in section 14.1 item 5.
 - On the standard deployments, both units reported 17.5.1.11, licensed, listing both devices, `In Sync`, one `ACTIVE` and one `STANDBY`, with the internal NIC named `internal`.
 - All storage accounts created were `StorageV2`.
 - **A pre-created managed identity works.** With `bigIpUserAssignManagedIdentity` and `bigIpPasswordSecretId` supplied (section 14), the deployment had no access-module step, so it did not create the custom role, role assignment or Key Vault (seen in the deployment's step list), and the pair formed. The test account was an owner, so this shows the template skips those steps; it does not prove that a restricted account is sufficient.
@@ -348,6 +352,7 @@ These came from real failures and apply to anyone who deploys this template more
 | Deployment succeeds but a unit lists only itself | The pair did not form (section 8). Check `bigIpInternalSelfIp01` and connectivity between the units. |
 | `onboarder` extension fails with `exit status=127` and `Connection timed out` to `cdn.f5.com` | No outbound route from the **management** subnet (section 4). |
 | The extension fails with a Declarative Onboarding error, `rollback failed`, `ECONNRESET` | Seen on BIG-IP 21.1 with the pinned DO 1.44.0 (section 11). Use DO 1.49.0 on 21.1, or a 17.5 image. |
+| After a forced failover the address does not move; `/var/log/restnoded/restnoded.log` shows `LinkedAuthorizationFailed ... does not have permission to perform action(s) 'Microsoft.Network/virtualNetworks/subnets/join/action' on the linked scope(s) ...` | The failover identity has no role on the subnet, which is in another resource group (section 6.4, `bigIpGrantSubnetJoin`; section 14.1 item 5). Assign a role that includes the join action on that subnet. **Allow up to about 30 minutes** for it to take effect (26 minutes in the author's test, although Azure's permission listing showed it sooner), and **then force another failover**: CFE gives up after about three seconds and does not retry on its own. |
 | `MissingSubscriptionRegistration` or similar | A required resource provider is not registered (section 3). |
 | A licence key will not activate on a new unit | The key is still bound to a deleted unit. Revoke the licence before deleting units (section 5). |
 
@@ -434,6 +439,7 @@ The alternative is for someone with those permissions to create four things **be
 2. **A user-assigned managed identity.**
 3. **A role assignment** giving that identity the custom role **at the resource group where the BIG-IPs will be deployed**. CFE uses it to read and change network interfaces and route tables there.
 4. **A Key Vault** holding the BIG-IP `admin` password as a secret, with an **access policy** for the identity allowing `get` and `list` on secrets. The vault must be reachable from the BIG-IPs.
+5. **If your internal subnet is in a different resource group from the deployment:** a role for the identity on that subnet that includes `Microsoft.Network/virtualNetworks/subnets/join/action` (the built-in Network Contributor role scoped to the subnet works). The template does not create this when you supply your own identity. Without it a forced failover fails with `LinkedAuthorizationFailed` (section 12).
 
 The custom role's permissions are exactly those the template's own access module defines:
 
