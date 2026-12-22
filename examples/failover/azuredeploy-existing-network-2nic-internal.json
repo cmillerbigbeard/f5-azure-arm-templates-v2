@@ -659,7 +659,7 @@
         "mode": "Incremental",
         "parameters": {
           "principalId": {
-            "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('userAssignedIdentityName')), '2018-11-30').principalId]"
+            "value": "[reference('accessTemplate').outputs.userAssignedIdentityPrincipalId.value]"
           },
           "vnetName": {
             "value": "[variables('networkVnetName')]"
